@@ -1,0 +1,92 @@
+services:
+  api:
+    build: .
+    environment:
+      ENVIRONMENT: docker
+      LOG_LEVEL: INFO
+      MODEL_ARTIFACT_PATH: /app/artifacts/probe.joblib
+      MODEL_DEVICE: auto
+      MODEL_LOAD_ON_STARTUP: "false"
+      DATABASE_ENABLED: "true"
+      DATABASE_URL: postgresql+psycopg://hallucination:hallucination@postgres:5432/hallucination
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - ./artifacts:/app/artifacts
+      - huggingface-cache:/home/appuser/.cache/huggingface
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: hallucination
+      POSTGRES_USER: hallucination
+      POSTGRES_PASSWORD: hallucination
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hallucination -d hallucination"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  train:
+    profiles: ["training"]
+    build: .
+    command:
+      - python
+      - -m
+      - training.train_probe
+      - --data
+      - /app/data/dataset.csv
+      - --output
+      - /app/artifacts/probe.joblib
+      - --features-cache
+      - /app/artifacts/features.npz
+    environment:
+      MODEL_DEVICE: auto
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - ./artifacts:/app/artifacts
+      - ./data:/app/data:ro
+      - huggingface-cache:/home/appuser/.cache/huggingface
+
+volumes:
+  postgres-data:
+  prometheus-data:
+  grafana-data:
+  huggingface-cache:
